@@ -68,27 +68,27 @@ testing/loadtest-script
 
 **5.3. Quy trình làm việc chuẩn (làm theo đúng thứ tự này)**
 
-# 1. Trước khi bắt đầu việc mới, luôn cập nhật main mới nhất
+1. Trước khi bắt đầu việc mới, luôn cập nhật main mới nhất
 git checkout main
 git pull origin main
 
-# 2. Tạo nhánh mới cho việc đang làm
+2. Tạo nhánh mới cho việc đang làm
 git checkout -b backend/add-book-api  # Ví dụ
 
-# 3. Code, sau đó commit theo từng phần nhỏ, đừng gộp quá nhiều thay đổi vào 1 commit
+3. Code, sau đó commit theo từng phần nhỏ, đừng gộp quá nhiều thay đổi vào 1 commit
 git add .
 git commit -m "feat: add /book endpoint for ticket booking"   # Ví dụ
 
-# 4. Trước khi push, pull lại main để tránh conflict lớn (nếu làm lâu)
+4. Trước khi push, pull lại main để tránh conflict lớn (nếu làm lâu)
 git checkout main
 git pull origin main
 git checkout backend/add-book-api   # Ví dụ
 git merge main
 
-# 5. Push nhánh của mình lên GitHub
+5. Push nhánh của mình lên GitHub
 git push origin backend/add-book-api  # Ví dụ
 
-# 6. Vào GitHub, tạo Pull Request từ nhánh này vào main, nhờ 1 bạn khác review trước khi bấm Merge
+6. Vào GitHub, tạo Pull Request từ nhánh này vào main, nhờ 1 bạn khác review trước khi bấm Merge
 
 **5.4. Quy tắc đặt commit message**
 
