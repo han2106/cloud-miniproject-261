@@ -3,7 +3,7 @@
 ## Xây dựng hệ thống đặt vé phân tán chống quá tải và chống xung đột dữ liệu trên Kubernetes
 ### Building a Distributed Ticket Booking System Resilient to Traffic Overload and Data Race Conditions on Kubernetes
 
-Mini project môn Cloud Computing — Demo chống sập hệ thống & chống oversell vé khi có traffic tăng đột biến, sử dụng Kubernetes autoscaling, Prometheus/Grafana, và Redis (StatefulSet).
+Mini project môn Cloud Computing — hệ thống đặt vé chống sập khi traffic tăng đột biến và chống oversell, dùng kiến trúc bất đồng bộ (NGINX Ingress, RabbitMQ + Worker Pods, Redis Sentinel, Helm Chart, KEDA autoscaling).
 
 **Deadline nộp:** 12/12/2026
 
@@ -22,9 +22,9 @@ Xây dựng một hệ thống đặt vé đơn giản, sau đó chứng minh v�
 
 | Vai trò | Tên | Trách nhiệm |
 |---|---|---|
-| Backend | Lê Cường | App booking, xử lý Redis chống oversell |
-| Hạ tầng | Hiếu Anh | Docker, Kubernetes, HPA, Ingress |
-| Kiểm thử & Giám sát | Minh Trí | Load test, Prometheus/Grafana, tổng hợp báo cáo |
+| Backend | Lê Cường | Booking API, giao diện web, Worker service (xử lý atomic, idempotency), schema Postgres |
+| Hạ tầng | Hiếu Anh | Ingress, RabbitMQ, Redis Sentinel, Postgres StatefulSet, Helm chart, KEDA |
+| Kiểm thử & Giám sát | Minh Trí | Load test (luồng async), chaos test, Prometheus/Grafana nâng cao, tổng hợp báo cáo |
 
 ---
 
@@ -32,10 +32,15 @@ Xây dựng một hệ thống đặt vé đơn giản, sau đó chứng minh v�
 
 ```
 cloud-miniproject-261/
-├── app/              # Source code Flask app (app.py, requirements.txt, Dockerfile)
-├── k8s/              # File cấu hình Kubernetes (deployment, service, hpa, ingress)
+├── app/              # Booking API (Flask) - producer, ghi vào RabbitMQ
+│   ├── templates/    # Giao diện web (index.html)
+│   └── static/       # CSS, JS cho giao diện web
+├── worker/           # Worker service - consumer, xử lý atomic + ghi Postgres
+├── k8s/              # File YAML thô (debug/tham khảo, không dùng để deploy chính thức)
+├── helm/
+│   └── flash-sale-chart/   # Helm chart đóng gói toàn bộ hệ thống
 ├── docs/             # Sơ đồ kiến trúc, ảnh chụp kết quả, ghi chú kỹ thuật
-├── tests/            # Script load test (k6) và script test race condition
+├── tests/            # Script load test (k6), chaos test, test race condition
 ├── .gitignore
 └── README.md
 ```
@@ -160,84 +165,76 @@ Nếu không chắc cách xử lý, **đừng tự ý xóa code người khác**
 
 ## 6. Các giai đoạn làm
 
-### 6.1. Xây dựng ứng dụng nền
-**Người phụ trách chính:** Lê Cường, Hiếu Anh hỗ trợ review
+> Chi tiết đầy đủ từng bước, YAML mẫu, và bảng rủi ro nằm trong file kế hoạch chi tiết (chia sẻ riêng trong nhóm). Dưới đây là tóm tắt các giai đoạn.
 
-**Mục tiêu:** Có 1 app bán vé đơn giản, đủ để demo cả 2 vấn đề (quá tải + oversell).
+### 6.1. Booking API nền tảng (Producer)
+**Người phụ trách:** Lê Cường
+- `POST /book` ghi request vào queue, trả về `request_id` ngay lập tức
+- `GET /book/status/<request_id>` để client poll kết quả
+- `GET /tickets`, `GET /health/live`, `GET /health/ready`
 
-- Thiết kế API tối thiểu
-- Cài đặt phiên bản đầu tiên (chưa cần Redis vội)
-- Test local
+### 6.2. Giao diện Web (UI) đặt vé
+**Người phụ trách:** Lê Cường, Minh Trí hỗ trợ
+- Trang chủ hiện số vé còn lại (tự làm mới), form đặt vé, trạng thái xử lý real-time, danh sách vừa đặt vé
+- HTML + CSS + Vanilla JS, phục vụ trực tiếp từ Flask (`templates/`, `static/`)
 
-**Deliverable:** App chạy local được, có Dockerfile nháp, đẩy code lên GitHub.
+### 6.3. Hạ tầng Kubernetes nền tảng
+**Người phụ trách:** Hiếu Anh
+- Namespace riêng `flash-sale`, Deployment + Service cho Booking API, health probes
 
-### 6.2. Container hóa & Deploy Kubernetes
-**Người phụ trách chính:** Hiếu Anh
+### 6.4. NGINX Ingress Controller + Rate Limiting
+**Người phụ trách:** Hiếu Anh
+- Bật Ingress (`minikube addons enable ingress`), định tuyến vào Booking API
+- Annotation giới hạn tốc độ (`limit-rps`) — chặn traffic vượt ngưỡng ngay tại cổng vào
 
-- Viết Dockerfile
-- Tạo namespace riêng (đúng lý thuyết Namespace — logical isolation)
-- Viết file YAML Kubernetes
-- Deploy & kiểm tra
+### 6.5. RabbitMQ + Worker Pod (kiến trúc bất đồng bộ)
+**Người phụ trách:** Lê Cường (code Worker) + Hiếu Anh (triển khai RabbitMQ)
+- Booking API chỉ ghi nhận vào queue; Worker Pod đọc queue, xử lý atomic trong Redis, ghi Postgres
+- Bắt buộc xử lý idempotency (`request_id`) để tránh xử lý trùng khi RabbitMQ redeliver message
 
-**Deliverable:** App chạy được trên Kubernetes local, ít nhất 1 pod đang `Running`, gọi API thành công từ ngoài cluster.
+### 6.6. Redis Sentinel (StatefulSet + PVC + Headless Service)
+**Người phụ trách:** Hiếu Anh
+- Redis chế độ Sentinel (1 master + 2 replica) qua Helm chart `bitnami/redis`
+- Test tính bền vững (restart không mất dữ liệu) và failover (xóa master, hệ thống tự phục hồi)
 
-### 6.3. Cấu hình Autoscaling + Load test
-**Người phụ trách chính:** Hiếu Anh (HPA), Minh Trí (load test script)
+### 6.7. PostgreSQL StatefulSet
+**Người phụ trách:** Hiếu Anh (hạ tầng) + Lê Cường (schema, code)
+- Bảng `orders` lưu lịch sử đặt vé bền vững, tách biệt khỏi Redis
 
-- Cài Metrics Server (bắt buộc để HPA hoạt động)
-- Tạo HPA
-- Viết script load test bằng k6
-- So sánh có/không HPA
+### 6.8. Đóng gói Helm Chart
+**Người phụ trách:** Hiếu Anh (chủ trì), cả nhóm hỗ trợ khai báo giá trị phần mình
+- Tham số hóa `values.yaml`, deploy toàn bộ hệ thống chỉ bằng 1 lệnh `helm install`
 
-**Deliverable:** Có bộ số liệu so sánh before/after HPA, script k6 lưu trong repo.
+### 6.9. Autoscaling nâng cao: HPA + KEDA
+**Người phụ trách:** Hiếu Anh (cấu hình), Minh Trí (verify)
+- Booking API scale theo HPA (CPU/request rate); Worker Pod scale theo KEDA (độ dài RabbitMQ queue)
 
-### 6.4. Setup Monitoring
-**Người phụ trách chính:** Minh Trí
+### 6.10. Giám sát nâng cao
+**Người phụ trách:** Minh Trí
+- Dashboard Grafana: CPU/pod count, độ dài queue, latency p50/p95/p99
 
-- Cài Prometheus + Grafana bằng Helm
-- Cấu hình dashboard
-- Test trực quan
+### 6.11. Thử nghiệm tổng hợp & thu thập số liệu
+**Người phụ trách:** Minh Trí chủ trì, cả nhóm hỗ trợ
+- Load test toàn luồng, test rate limiting, test race condition, **chaos test** (xóa pod ngẫu nhiên giữa lúc chạy)
 
-**Deliverable:** Dashboard Grafana chạy được, có ảnh/video chụp lúc pod tự scale.
-
-### 6.5. Giải quyết Oversell / Race condition
-**Người phụ trách chính:** Lê Cường
-
-- **Chứng minh vấn đề:** viết script gửi 50-100 request đồng thời cùng mua "vé cuối cùng" (dùng k6 hoặc script Python với `asyncio`/`threading`), chạy với bản app cũ → ghi lại số vé bị bán vượt tồn kho (ví dụ: chỉ còn 10 vé nhưng bán được 15)
-- **Thêm Redis để sửa lỗi:**
-  - Deploy Redis dưới dạng StatefulSet + PersistentVolumeClaim (không dùng Deployment thường)
-  - Sửa code `/book`: dùng lệnh atomic của Redis (ví dụ `DECRBY`, kiểm tra kết quả không âm) thay vì đọc-kiểm tra-ghi tách rời
-  - Có thể tìm hiểu thêm `Redis SETNX` hoặc Lua script để đảm bảo atomic hoàn toàn
-- **Test lại:** chứng minh không còn oversell
-
-**Deliverable:** Có số liệu so sánh trước/sau khi thêm Redis atomic lock.
-
-### 6.6. Thử nghiệm tổng hợp & thu thập số liệu
-**Người phụ trách chính:** Minh Trí tổng hợp, Hiếu Anh & Lê Cường hỗ trợ chạy lại test
-
-- Chạy lại toàn bộ kịch bản test (traffic spike có/không HPA, oversell có/không Redis)
-- Xuất biểu đồ từ Grafana hoặc vẽ lại bằng Excel/Python (matplotlib) cho báo cáo
-- Chụp ảnh màn hình dashboard ở các thời điểm quan trọng (trước spike, đang scale, sau khi ổn định)
-- Note lại các thông số cấu hình đã dùng (CPU target %, min/max pod...) để giải thích trong báo cáo
-
-**Deliverable:** Bộ số liệu, biểu đồ, ảnh chụp hoàn chỉnh.
-
-### 6.7. Viết báo cáo, quay video, hoàn thiện
-**Người phụ trách chính:** Cả nhóm chia phần viết, Trí tổng hợp
+### 6.12. Viết báo cáo, quay video, hoàn thiện
+**Người phụ trách:** Cả nhóm chia phần viết, Minh Trí tổng hợp
 
 **Final report:**
 1. Giới thiệu & vấn đề thực tế
-2. Cơ sở lý thuyết: Container isolation, Stateless vs Stateful, Kubernetes declarative model & control loop, Health Probes
+2. Cơ sở lý thuyết: container isolation, stateless vs stateful, declarative model & control loop, health probes, message queue & idempotency
 3. Kiến trúc hệ thống
 4. Cài đặt & triển khai
-5. Thử nghiệm & kết quả
+5. Thử nghiệm & kết quả (rate limiting, async queue, Redis Sentinel failover, Helm, KEDA)
 6. Kết luận & hướng mở rộng
 
-**Video demo:**
-1. Giới thiệu nhanh vấn đề (30s)
-2. Demo traffic spike KHÔNG có HPA → app lỗi (45s)
-3. Demo traffic spike CÓ HPA → dashboard Grafana show pod tăng, ổn định (60s)
-4. Demo oversell trước/sau khi sửa bằng Redis (60s)
-5. Tổng kết (30s)
+**Video demo (~6-7 phút):**
+1. Giới thiệu vấn đề (30s)
+2. Demo Ingress chặn traffic vượt ngưỡng (45s)
+3. Demo luồng bất đồng bộ: gửi → queue → Worker xử lý → poll kết quả (60s)
+4. Demo Redis Sentinel failover (45s)
+5. Demo KEDA scale Worker theo queue length (45s)
+6. Demo Helm — dựng cả hệ thống bằng 1 lệnh (30s)
+7. Tổng kết (30s)
 
 **Deadline nộp:** 12/12/2026
