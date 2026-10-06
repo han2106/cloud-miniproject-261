@@ -1,9 +1,9 @@
 # cloud-miniproject-261
 
-## Xây dựng hệ thống đặt vé phân tán chống quá tải và chống xung đột dữ liệu trên Kubernetes
-### Building a Distributed Ticket Booking System Resilient to Traffic Overload and Data Race Conditions on Kubernetes
+## Xây dựng hệ thống ghép trận và điều phối phiên chơi Rắn Săn Mồi động trên Kubernetes
+### Dynamic Multiplayer Snake Game Session Orchestration on Kubernetes
 
-Mini project môn Cloud Computing — hệ thống đặt vé chống sập khi traffic tăng đột biến và chống oversell, dùng kiến trúc bất đồng bộ (NGINX Ingress, RabbitMQ + Worker Pods, Redis Sentinel, Helm Chart, KEDA autoscaling).
+Mini project môn Cloud Computing — mỗi trận Rắn Săn Mồi giữa 2 người chơi được phục vụ bởi 1 Pod Kubernetes riêng, tự động sinh ra khi ghép trận và tự xóa khi trận kết thúc, theo đúng mô hình các nền tảng game cloud thật (Agones, PlayFab) vận hành.
 
 **Deadline nộp:** 12/12/2026
 
@@ -11,10 +11,10 @@ Mini project môn Cloud Computing — hệ thống đặt vé chống sập khi 
 
 ## 1. Mục tiêu đề tài
 
-Xây dựng một hệ thống đặt vé đơn giản, sau đó chứng minh và giải quyết 2 vấn đề thực tế:
-
-- **Traffic spike gây sập hệ thống** → giải quyết bằng Kubernetes Horizontal Pod Autoscaler (HPA)
-- **Race condition gây bán vượt tồn kho (oversell)** → giải quyết bằng Redis atomic operations
+- Xây dựng hệ thống ghép trận (matchmaking) thời gian thực qua WebSocket
+- Hệ thống **tự động tạo và xóa tài nguyên Kubernetes** (Pod + Service) theo nhu cầu thực tế — mỗi trận đấu là 1 Pod độc lập, không giữ tài nguyên chạy không khi không có trận
+- Giám sát real-time số trận đang diễn ra, số người chờ, tốc độ tạo/xóa Pod
+- Chứng minh khả năng tự phục hồi khi có sự cố (chaos test: xóa Pod giữa trận)
 
 ---
 
@@ -22,9 +22,9 @@ Xây dựng một hệ thống đặt vé đơn giản, sau đó chứng minh v�
 
 | Vai trò | Tên | Trách nhiệm |
 |---|---|---|
-| Backend | Lê Cường | Booking API, giao diện web, Worker service (xử lý atomic, idempotency), schema Postgres |
-| Hạ tầng | Hiếu Anh | Ingress, RabbitMQ, Redis Sentinel, Postgres StatefulSet, Helm chart, KEDA |
-| Kiểm thử & Giám sát | Minh Trí | Load test (luồng async), chaos test, Prometheus/Grafana nâng cao, tổng hợp báo cáo |
+| Backend | Lê Cường | Game engine Rắn Săn Mồi, logic Lobby/ghép trận, giao diện web (Canvas) |
+| Hạ tầng | Hiếu Anh | RBAC, tích hợp Kubernetes API, Dockerfile, Helm, Ingress, Prometheus/Grafana, reaper dọn dẹp |
+| Kiểm thử & Giám sát | Minh Trí | Bot load test, chaos test, dashboard, tổng hợp báo cáo |
 
 ---
 
@@ -32,15 +32,15 @@ Xây dựng một hệ thống đặt vé đơn giản, sau đó chứng minh v�
 
 ```
 cloud-miniproject-261/
-├── app/              # Booking API (Flask) - producer, ghi vào RabbitMQ
-│   ├── templates/    # Giao diện web (index.html)
-│   └── static/       # CSS, JS cho giao diện web
-├── worker/           # Worker service - consumer, xử lý atomic + ghi Postgres
-├── k8s/              # File YAML thô (debug/tham khảo, không dùng để deploy chính thức)
+├── lobby/                  # Service Lobby: ghép trận, gọi K8s API, relay traffic
+│   ├── templates/           # Giao diện web (Canvas game)
+│   └── static/               # CSS, JS (vẽ bàn chơi, WebSocket client)
+├── game-session/             # Server game Rắn Săn Mồi chạy trong từng Pod tạm thời
+├── k8s/                        # File YAML tham khảo (RBAC, namespace...)
 ├── helm/
-│   └── flash-sale-chart/   # Helm chart đóng gói toàn bộ hệ thống
-├── docs/             # Sơ đồ kiến trúc, ảnh chụp kết quả, ghi chú kỹ thuật
-├── tests/            # Script load test (k6), chaos test, test race condition
+│   └── game-platform-chart/   # Helm chart đóng gói Lobby + RBAC + Ingress
+├── docs/                       # Sơ đồ kiến trúc, ảnh kết quả
+├── tests/                      # Bot load test, chaos test
 ├── .gitignore
 └── README.md
 ```
@@ -52,86 +52,68 @@ cloud-miniproject-261/
 ### Yêu cầu
 - Python 3.12+
 - Docker Desktop (bật WSL2 nếu dùng Windows)
-- kubectl, Minikube
-- k6
+- kubectl, Minikube, Helm
+- Thư viện Python: `websockets`, `redis`, `kubernetes`
 
-### Chạy app local
+### Chạy Lobby local (Giai đoạn 3 — chưa cần Kubernetes)
 ```bash
-cd app
+cd lobby
 python -m venv venv
 venv\Scripts\activate        # Windows
 pip install -r requirements.txt
-python app.py
-```
-App chạy tại `http://localhost:5000`
-
-### Build & chạy bằng Docker
-```bash
-cd app
-docker build -t flash-sale-app:v1 .
-docker run -p 5000:5000 flash-sale-app:v1
+python lobby.py
 ```
 
-### Deploy lên Kubernetes (Minikube)
+### Deploy lên Kubernetes (từ Giai đoạn 5)
 ```bash
 minikube start --driver=docker
-docker build -t flash-sale-app:v1 .
-minikube image load flash-sale-app:v1
+docker build -t lobby:v1 ./lobby
+docker build -t game-session:v1 ./game-session
+minikube image load lobby:v1
+minikube image load game-session:v1
 kubectl apply -f k8s/
-kubectl get pods
+```
+
+### Deploy bằng Helm (từ Giai đoạn 8)
+```bash
+helm install game-platform ./helm/game-platform-chart -n game-platform --create-namespace
 ```
 
 ---
 
 ## 5. Quy tắc làm việc nhóm với Git
 
-Đọc kỹ phần này trước khi commit/push — mục đích là để 3 người làm song song mà không ghi đè, xóa nhầm code của nhau.
+Giữ nguyên toàn bộ quy tắc đã áp dụng từ đề tài cũ — không đổi gì.
 
 ### 5.1. Nguyên tắc cốt lõi
-
 - `main` luôn phải chạy được, không ai được push trực tiếp lên `main`.
-- Mỗi người làm việc trên **nhánh riêng** của mình, xong mới tạo Pull Request (PR) để merge vào `main`.
+- Mỗi người làm việc trên **nhánh riêng**, xong mới tạo Pull Request (PR) để merge vào `main`.
 - Luôn `pull` trước khi `push`, và luôn `pull` trước khi bắt đầu code mỗi ngày.
 
 ### 5.2. Quy tắc đặt tên nhánh
+Format: `<vai-trò>/<mô-tả-ngắn>` — ví dụ `backend/snake-game-engine`, `infra/k8s-rbac-setup`.
 
-Format: `<vai-trò>/<mô-tả-ngắn>`
-
-Ví dụ:
-- `backend/add-book-api`
-- `infra/setup-hpa`
-- `testing/loadtest-script`
-
-### 5.3. Quy trình làm việc chuẩn (làm theo đúng thứ tự này)
+### 5.3. Quy trình làm việc chuẩn
 
 ```bash
-# 1. Trước khi bắt đầu việc mới, luôn cập nhật main mới nhất
 git checkout main
 git pull origin main
+git checkout -b backend/snake-game-engine
 
-# 2. Tạo nhánh mới cho việc đang làm
-git checkout -b backend/add-book-api
-
-# 3. Code, sau đó commit theo từng phần nhỏ, đừng gộp quá nhiều thay đổi vào 1 commit
+# ... code, commit từng phần nhỏ ...
 git add .
-git commit -m "feat: add /book endpoint for ticket booking"
+git commit -m "feat: implement snake collision logic"
 
-# 4. Trước khi push, pull lại main để tránh conflict lớn (nếu làm lâu)
 git checkout main
 git pull origin main
-git checkout backend/add-book-api
+git checkout backend/snake-game-engine
 git merge main
 
-# 5. Push nhánh của mình lên GitHub
-git push origin backend/add-book-api
-
-# 6. Vào GitHub, tạo Pull Request từ nhánh này vào main,
-#    nhờ 1 bạn khác review trước khi bấm Merge
+git push origin backend/snake-game-engine
+# Tạo Pull Request trên GitHub, nhờ 1 bạn review trước khi merge
 ```
 
 ### 5.4. Quy tắc đặt commit message
-
-Dùng tiền tố rõ ràng để dễ theo dõi lịch sử:
 
 | Tiền tố | Khi nào dùng |
 |---|---|
@@ -141,100 +123,87 @@ Dùng tiền tố rõ ràng để dễ theo dõi lịch sử:
 | `chore:` | Việc lặt vặt (cấu hình, dọn dẹp) |
 | `test:` | Thêm/sửa test |
 
-Ví dụ: `feat: add HPA config for autoscaling`
-
 ### 5.5. Những điều TUYỆT ĐỐI không làm
-
-- ❌ Không `git push --force` lên `main` (có thể xóa mất công của người khác)
-- ❌ Không commit thư mục `venv/`, `node_modules/`, `__pycache__/` — đã có `.gitignore` chặn sẵn, đừng cố `git add -f` để thêm vào
+- ❌ Không `git push --force` lên `main`
+- ❌ Không commit thư mục `venv/`, `__pycache__/` — đã có `.gitignore` chặn sẵn
 - ❌ Không commit file `.env` chứa mật khẩu/API key
 - ❌ Không sửa trực tiếp code người khác đang làm trên nhánh của họ mà không báo trước
 - ❌ Không để code lỗi (chưa test) rồi vẫn merge vào `main`
 
-### 5.6. Khi bị conflict (xung đột code)
-
-Nếu `git merge main` báo conflict:
+### 5.6. Khi bị conflict
 1. Mở file bị conflict, tìm đoạn có dấu `<<<<<<<`, `=======`, `>>>>>>>`
 2. Bàn với người liên quan xem giữ đoạn nào, sửa lại cho đúng
-3. Xóa hết các dấu `<<<<<<<`, `=======`, `>>>>>>>` sau khi sửa xong
+3. Xóa hết các dấu phân định sau khi sửa xong
 4. `git add .` rồi `git commit` để hoàn tất merge
-
-Nếu không chắc cách xử lý, **đừng tự ý xóa code người khác** — chụp lại màn hình conflict và hỏi trong nhóm chat trước.
 
 ---
 
 ## 6. Các giai đoạn làm
 
-> Chi tiết đầy đủ từng bước, YAML mẫu, và bảng rủi ro nằm trong file kế hoạch chi tiết (chia sẻ riêng trong nhóm). Dưới đây là tóm tắt các giai đoạn.
+> Chi tiết đầy đủ từng bước nằm trong file kế hoạch chi tiết chia sẻ riêng trong nhóm. Dưới đây là tóm tắt.
 
-### 6.1. Booking API nền tảng (Producer)
+### 6.1. Thiết kế giao thức & Game Engine Rắn Săn Mồi
 **Người phụ trách:** Lê Cường
-- `POST /book` ghi request vào queue, trả về `request_id` ngay lập tức
-- `GET /book/status/<request_id>` để client poll kết quả
-- `GET /tickets`, `GET /health/live`, `GET /health/ready`
+- Bàn chơi 20x20, vòng lặp tick ~150ms, giao thức WebSocket move/board state
+- Test local bằng 2 client giả lập, chưa cần Kubernetes
 
-### 6.2. Giao diện Web (UI) đặt vé
-**Người phụ trách:** Lê Cường, Minh Trí hỗ trợ
-- Trang chủ hiện số vé còn lại (tự làm mới), form đặt vé, trạng thái xử lý real-time, danh sách vừa đặt vé
-- HTML + CSS + Vanilla JS, phục vụ trực tiếp từ Flask (`templates/`, `static/`)
+### 6.2. Giao diện Web
+**Người phụ trách:** Lê Cường
+- 3 màn hình: chờ ghép trận, chơi game (Canvas), kết quả
+- HTML + CSS + Vanilla JS
 
-### 6.3. Hạ tầng Kubernetes nền tảng
+### 6.3. Lobby & Ghép trận (giả lập, chưa cần Kubernetes)
+**Người phụ trách:** Lê Cường, Hiếu Anh hỗ trợ review
+- Hàng chờ bằng Redis, ghép đủ 2 người thì tạo trận
+- Tạm chạy Game Session bằng subprocess để test luồng trước khi đụng Kubernetes API
+
+### 6.4. RBAC & Tích hợp Kubernetes API
+**Người phụ trách:** Hiếu Anh (hạ tầng) + Lê Cường (code gọi API)
+- ServiceAccount, Role, RoleBinding cho phép Lobby tạo/xóa Pod và Service
+- Lobby gọi Kubernetes API thật thay cho subprocess
+
+### 6.5. Game Session Pod chạy thật trên Kubernetes
+**Người phụ trách:** Hiếu Anh, Lê Cường hỗ trợ
+- Dockerize, deploy, test end-to-end qua Kubernetes thật
+
+### 6.6. Cơ chế dọn dẹp (Reaper)
 **Người phụ trách:** Hiếu Anh
-- Namespace riêng `flash-sale`, Deployment + Service cho Booking API, health probes
+- Xóa Pod khi trận kết thúc, và tiến trình quét định kỳ xóa Pod treo quá lâu
 
-### 6.4. NGINX Ingress Controller + Rate Limiting
+### 6.7. Ingress
 **Người phụ trách:** Hiếu Anh
-- Bật Ingress (`minikube addons enable ingress`), định tuyến vào Booking API
-- Annotation giới hạn tốc độ (`limit-rps`) — chặn traffic vượt ngưỡng ngay tại cổng vào
+- Expose Lobby ra ngoài qua 1 route duy nhất
 
-### 6.5. RabbitMQ + Worker Pod (kiến trúc bất đồng bộ)
-**Người phụ trách:** Lê Cường (code Worker) + Hiếu Anh (triển khai RabbitMQ)
-- Booking API chỉ ghi nhận vào queue; Worker Pod đọc queue, xử lý atomic trong Redis, ghi Postgres
-- Bắt buộc xử lý idempotency (`request_id`) để tránh xử lý trùng khi RabbitMQ redeliver message
-
-### 6.6. Redis Sentinel (StatefulSet + PVC + Headless Service)
+### 6.8. Helm Chart
 **Người phụ trách:** Hiếu Anh
-- Redis chế độ Sentinel (1 master + 2 replica) qua Helm chart `bitnami/redis`
-- Test tính bền vững (restart không mất dữ liệu) và failover (xóa master, hệ thống tự phục hồi)
+- Đóng gói Lobby + RBAC + Ingress, tham số hóa qua `values.yaml`
 
-### 6.7. PostgreSQL StatefulSet
-**Người phụ trách:** Hiếu Anh (hạ tầng) + Lê Cường (schema, code)
-- Bảng `orders` lưu lịch sử đặt vé bền vững, tách biệt khỏi Redis
-
-### 6.8. Đóng gói Helm Chart
-**Người phụ trách:** Hiếu Anh (chủ trì), cả nhóm hỗ trợ khai báo giá trị phần mình
-- Tham số hóa `values.yaml`, deploy toàn bộ hệ thống chỉ bằng 1 lệnh `helm install`
-
-### 6.9. Autoscaling nâng cao: HPA + KEDA
-**Người phụ trách:** Hiếu Anh (cấu hình), Minh Trí (verify)
-- Booking API scale theo HPA (CPU/request rate); Worker Pod scale theo KEDA (độ dài RabbitMQ queue)
-
-### 6.10. Giám sát nâng cao
+### 6.9. Giám sát (Prometheus + Grafana)
 **Người phụ trách:** Minh Trí
-- Dashboard Grafana: CPU/pod count, độ dài queue, latency p50/p95/p99
+- Dashboard: số Pod đang chạy, số người chờ, tốc độ tạo/xóa Pod, thời gian chờ trung bình
 
-### 6.11. Thử nghiệm tổng hợp & thu thập số liệu
+### 6.10. Load test & Chaos test
 **Người phụ trách:** Minh Trí chủ trì, cả nhóm hỗ trợ
-- Load test toàn luồng, test rate limiting, test race condition, **chaos test** (xóa pod ngẫu nhiên giữa lúc chạy)
+- Bot giả lập nhiều người chơi cùng lúc
+- Xóa Pod giữa trận, xác nhận hệ thống xử lý lỗi hợp lý và dọn dẹp đúng
 
-### 6.12. Viết báo cáo, quay video, hoàn thiện
+### 6.11. Viết báo cáo, quay video, hoàn thiện
 **Người phụ trách:** Cả nhóm chia phần viết, Minh Trí tổng hợp
 
 **Final report:**
 1. Giới thiệu & vấn đề thực tế
-2. Cơ sở lý thuyết: container isolation, stateless vs stateful, declarative model & control loop, health probes, message queue & idempotency
+2. Cơ sở lý thuyết: Kubernetes API & RBAC, declarative vs imperative, WebSocket, service discovery nội bộ
 3. Kiến trúc hệ thống
 4. Cài đặt & triển khai
-5. Thử nghiệm & kết quả (rate limiting, async queue, Redis Sentinel failover, Helm, KEDA)
+5. Thử nghiệm & kết quả
 6. Kết luận & hướng mở rộng
 
-**Video demo (~6-7 phút):**
-1. Giới thiệu vấn đề (30s)
-2. Demo Ingress chặn traffic vượt ngưỡng (45s)
-3. Demo luồng bất đồng bộ: gửi → queue → Worker xử lý → poll kết quả (60s)
-4. Demo Redis Sentinel failover (45s)
-5. Demo KEDA scale Worker theo queue length (45s)
-6. Demo Helm — dựng cả hệ thống bằng 1 lệnh (30s)
-7. Tổng kết (30s)
+**Video demo (~5-6 phút):**
+1. Giới thiệu vấn đề & kiến trúc (45s)
+2. Demo 2 người chơi thật, song song xem Pod xuất hiện/biến mất (90s)
+3. Demo bot load test — nhiều trận đồng thời (60s)
+4. Demo chaos test (45s)
+5. Demo Helm 1-lệnh (30s)
+6. Tổng kết (30s)
 
 **Deadline nộp:** 12/12/2026
