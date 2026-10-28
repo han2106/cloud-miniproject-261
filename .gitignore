@@ -226,3 +226,8 @@ Thumbs.db
 
 # Test output riêng của project này
 tests/results/
+
+# Cho việc Test game engine
+.venv/
+__pycache__/
+acceptance_report.txt
