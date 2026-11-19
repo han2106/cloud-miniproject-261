@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: match-manual
+  namespace: game-platform
+  labels: {app: game-session, match-id: manual}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 600
+  terminationGracePeriodSeconds: 5
+  automountServiceAccountToken: false
+  containers:
+  - name: game
+    image: game-session:v1
+    imagePullPolicy: IfNotPresent
+    ports: [{containerPort: 8765, name: ws}]
+    env:
+    - {name: MATCH_ID, value: manual}
+    - {name: WAIT_TIMEOUT, value: "300"}
+    readinessProbe:
+      tcpSocket: {port: 8765}
+      periodSeconds: 1
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 128Mi}
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: match-manual
+  namespace: game-platform
+  labels: {app: game-session, match-id: manual}
+spec:
+  selector: {app: game-session, match-id: manual}
+  ports: [{name: ws, port: 8765, targetPort: 8765}]
