@@ -1,0 +1,106 @@
+:root {
+  --bg: #12151c;
+  --panel: #1b2030;
+  --text: #e8ebf2;
+  --muted: #9aa3b8;
+  --p0: #3fa7ff;      /* xanh dương */
+  --p1: #ffa63f;      /* cam */
+  --food: #ff5d6c;
+  --grid: #1f2535;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: flex;
+  justify-content: center;
+}
+
+main {
+  width: 100%;
+  max-width: 520px;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+h1 { margin: 0 0 20px; font-size: 1.6rem; }
+
+.panel {
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+}
+
+label { color: var(--muted); font-size: 0.9rem; }
+
+input {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #2c3550;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+button {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--p0);
+  color: #081018;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+
+#status { min-height: 1.5em; color: var(--muted); margin-top: 16px; }
+#status.error { color: var(--food); }
+
+#hud { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.player {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  min-width: 0;
+}
+.player.me { border-color: #fff; }       /* viền trắng: đây là bạn */
+.player.dead { opacity: 0.45; }
+.pname { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swatch { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+.swatch.p0 { background: var(--p0); }
+.swatch.p1 { background: var(--p1); }
+
+#board-wrap { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
+#board { display: block; width: 100%; height: auto; background: var(--bg); border-radius: 8px; }
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(10, 12, 18, 0.72);
+  border-radius: 8px;
+}
+#overlay[hidden], [hidden] { display: none !important; }
+#overlay-title { font-size: 2.2rem; font-weight: 700; }
+#overlay-detail { color: var(--muted); }
+
+.hint { color: var(--muted); font-size: 0.85rem; margin-top: 10px; }
