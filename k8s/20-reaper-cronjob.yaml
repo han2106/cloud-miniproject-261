@@ -1,0 +1,28 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: reaper, namespace: game-platform}
+spec:
+  schedule: "*/1 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata: {labels: {app: reaper}}
+        spec:
+          serviceAccountName: reaper-sa
+          restartPolicy: Never
+          containers:
+          - name: reaper
+            image: reaper:v1
+            imagePullPolicy: IfNotPresent
+            env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - {name: MAX_AGE_SECONDS, value: "900"}
+            - {name: FINISHED_GRACE_SECONDS, value: "60"}
+            resources:
+              requests: {cpu: 50m, memory: 64Mi}
+              limits: {cpu: 200m, memory: 128Mi}
