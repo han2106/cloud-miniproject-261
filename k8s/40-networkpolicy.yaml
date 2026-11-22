@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: game-session-from-lobby-only, namespace: game-platform}
+spec:
+  podSelector: {matchLabels: {app: game-session}}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{podSelector: {matchLabels: {app: lobby}}}]
+    ports: [{protocol: TCP, port: 8765}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: lobby-from-ingress-only, namespace: game-platform}
+spec:
+  podSelector: {matchLabels: {app: lobby}}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+    ports: [{protocol: TCP, port: 8000}]
