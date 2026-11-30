@@ -165,6 +165,14 @@ class Lobby:
             await asyncio.gather(*(self._pump(c, tag) for c in clients))
             log.info("%s finished", tag)
         finally:
+            if created:
+                try:
+                    await asyncio.shield(asyncio.to_thread(delete_match, match_id))
+                    log.info("%s deleted", tag)
+                except asyncio.CancelledError:
+                    raise          # thread delete vẫn chạy tiếp tới xong
+                except Exception:
+                    log.exception("%s delete_match lỗi (Reaper sẽ dọn)", tag)
             for c in clients:
                 if c.upstream is not None and not c.upstream.closed:
                     await c.upstream.close()
@@ -172,12 +180,6 @@ class Lobby:
                     continue
                 if not c.ws.closed:
                     await c.ws.close()
-            if created:
-                try:
-                    await asyncio.to_thread(delete_match, match_id)
-                    log.info("%s deleted", tag)
-                except Exception:
-                    log.exception("%s delete_match lỗi (Reaper sẽ dọn)", tag)
             for c in reversed(requeue):
                 self.enqueue(c, front=True)
                 await c.send({"type": "queued"})
