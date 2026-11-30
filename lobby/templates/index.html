@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rắn Săn Mồi 1v1</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <h1>Rắn Săn Mồi 1v1</h1>
+
+    <section id="screen-join" class="panel">
+      <label for="name">Tên của bạn</label>
+      <input id="name" maxlength="20" placeholder="Nhập tên" autocomplete="off" autofocus>
+      <button id="btn-join" type="button">Tìm trận</button>
+    </section>
+
+    <section id="screen-game" hidden>
+      <div id="hud">
+        <div class="player" id="hud-p0"><span class="swatch p0"></span><span class="pname"></span><b class="score">0</b></div>
+        <div class="player" id="hud-p1"><span class="swatch p1"></span><span class="pname"></span><b class="score">0</b></div>
+      </div>
+      <div id="board-wrap">
+        <canvas id="board" width="480" height="480" aria-label="Bàn chơi"></canvas>
+        <div id="overlay" hidden>
+          <div id="overlay-title"></div>
+          <div id="overlay-detail"></div>
+          <button id="btn-again" type="button" hidden>Chơi lại</button>
+        </div>
+      </div>
+      <p class="hint">Điều khiển: phím mũi tên hoặc W A S D</p>
+    </section>
+
+    <p id="status" role="status"></p>
+  </main>
+  <script src="/static/game.js"></script>
+</body>
+</html>
