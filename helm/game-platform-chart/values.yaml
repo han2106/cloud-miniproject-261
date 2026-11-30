@@ -1,0 +1,40 @@
+lobby:
+  replicas: 1
+  port: 8000
+  image: {repository: lobby, tag: v1, pullPolicy: IfNotPresent}
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+gameSession:
+  image: {repository: game-session, tag: v1}
+  waitTimeout: 60
+  tickMs: 130
+  maxLifetimeSeconds: 600
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+
+ingress:
+  enabled: true
+  className: nginx
+  host: snake.local
+
+reaper:
+  enabled: true
+  schedule: "*/1 * * * *"
+  image: {repository: reaper, tag: v1}
+  maxAgeSeconds: 900
+  finishedGraceSeconds: 60
+
+quota:
+  enabled: true
+  pods: 25
+  requestsCpu: "2"
+  requestsMemory: 2Gi
+  limitsCpu: "8"         
+  limitsMemory: 4Gi
+
+networkPolicy:
+  enabled: true
