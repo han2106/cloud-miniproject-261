@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: game-session-config
+data:
+  GAME_IMAGE: "{{ .Values.gameSession.image.repository }}:{{ .Values.gameSession.image.tag }}"
+  GAME_WAIT_TIMEOUT: {{ .Values.gameSession.waitTimeout | quote }}
+  GAME_TICK_MS: {{ .Values.gameSession.tickMs | quote }}
+  GAME_MAX_LIFETIME: {{ .Values.gameSession.maxLifetimeSeconds | quote }}
+  GAME_CPU_REQUEST: {{ .Values.gameSession.resources.requests.cpu | quote }}
+  GAME_CPU_LIMIT: {{ .Values.gameSession.resources.limits.cpu | quote }}
+  GAME_MEM_REQUEST: {{ .Values.gameSession.resources.requests.memory | quote }}
+  GAME_MEM_LIMIT: {{ .Values.gameSession.resources.limits.memory | quote }}
