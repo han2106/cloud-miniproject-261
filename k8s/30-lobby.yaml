@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: game-session-config, namespace: game-platform}
+data:
+  GAME_IMAGE: "game-session:v1"
+  GAME_WAIT_TIMEOUT: "60"
+  GAME_TICK_MS: "130"
+  GAME_CPU_REQUEST: "50m"
+  GAME_CPU_LIMIT: "250m"
+  GAME_MEM_REQUEST: "64Mi"
+  GAME_MEM_LIMIT: "128Mi"
+  GAME_MAX_LIFETIME: "600"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: lobby, namespace: game-platform}
+spec:
+  replicas: 1                     
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: lobby}}
+  template:
+    metadata: {labels: {app: lobby}}
+    spec:
+      serviceAccountName: lobby-sa
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: lobby
+        image: lobby:v1
+        imagePullPolicy: IfNotPresent
+        ports: [{name: http, containerPort: 8000}]
+        env:
+        - name: POD_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        envFrom: [{configMapRef: {name: game-session-config}}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        livenessProbe: {httpGet: {path: /healthz, port: http}, initialDelaySeconds: 10, periodSeconds: 10}
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 500m, memory: 256Mi}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: lobby, namespace: game-platform}
+spec:
+  selector: {app: lobby}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lobby
+  namespace: game-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: snake.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: lobby, port: {number: 80}}}
