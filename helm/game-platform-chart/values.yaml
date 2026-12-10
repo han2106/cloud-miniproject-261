@@ -1,17 +1,20 @@
+# Cấu hình toàn bộ game platform. Đổi bằng: helm upgrade ... --set <key>=<value>
+
 lobby:
-  replicas: 1
+  replicas: 1                  # hàng chờ nằm trong RAM -> chỉ chạy 1 replica
   port: 8000
   image: {repository: lobby, tag: v1, pullPolicy: IfNotPresent}
-  terminationGracePeriodSeconds: 60
+  terminationGracePeriodSeconds: 60   # đủ thời gian xoá Pod trận trước khi bị SIGKILL
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 256Mi}
 
+# Pod trận do Lobby tạo qua Kubernetes API (k8s_manager.py đọc các giá trị này qua ConfigMap)
 gameSession:
   image: {repository: game-session, tag: v1}
-  waitTimeout: 60
+  waitTimeout: 60              # giây chờ đủ 2 người, quá thì Pod thoát (exit 2)
   tickMs: 130
-  maxLifetimeSeconds: 600
+  maxLifetimeSeconds: 600      # activeDeadlineSeconds: K8s tự kill Pod treo
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 250m, memory: 128Mi}
@@ -25,16 +28,36 @@ reaper:
   enabled: true
   schedule: "*/1 * * * *"
   image: {repository: reaper, tag: v1}
-  maxAgeSeconds: 900
-  finishedGraceSeconds: 60
+  maxAgeSeconds: 900           # Pod trận sống quá 15 phút bị xoá
+  finishedGraceSeconds: 60     # Pod đã kết thúc được giữ 60s để kịp xem log
 
+# Sức chứa của namespace. Số trận tối đa = giới hạn nào chạm trước:
+#   limits.cpu: (10 - 0.5 Lobby - 0.2 Reaper - 1.0 Prometheus+Grafana) / 0.25 ≈ 33 trận
+#   pods:       40 - 4 Pod hệ thống = 36 trận
+# -> khoảng 33 trận đồng thời; trận thứ 34 nhận lỗi server_full.
 quota:
   enabled: true
-  pods: 25
-  requestsCpu: "2"
-  requestsMemory: 2Gi
-  limitsCpu: "8"         
-  limitsMemory: 4Gi
+  pods: 40
+  requestsCpu: "3"
+  requestsMemory: 3Gi
+  limitsCpu: "10"
+  limitsMemory: 6Gi
 
 networkPolicy:
   enabled: true
+
+# Prometheus scrape Lobby /metrics, Grafana có sẵn dashboard "Snake Lobby".
+# Xem: kubectl port-forward -n game-platform svc/grafana 3000:3000 -> http://localhost:3000
+monitoring:
+  enabled: true
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    scrapeInterval: 5s
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+  grafana:
+    image: grafana/grafana:11.1.0
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 256Mi}

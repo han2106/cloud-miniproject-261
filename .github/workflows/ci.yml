@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r game-session/requirements.txt -r lobby/requirements.txt -r reaper/requirements.txt
+      - name: Byte-compile all Python code
+        run: python -m compileall -q game-session lobby reaper tests
+      - name: Game server lifecycle (10 matches, one process per match)
+        working-directory: game-session
+        run: python run_matches.py -n 10
+      - name: Smoke test (bots -> Lobby -> game server)
+        run: python tests/smoke_local.py
+
+  docker:
+    name: Build images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t game-session:ci ./game-session
+      - run: docker build -t lobby:ci ./lobby
+      - run: docker build -t reaper:ci ./reaper
+
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.15.4
+      - run: helm lint ./helm/game-platform-chart
+      - name: Render with default values
+        run: helm template game-platform ./helm/game-platform-chart -n game-platform > /dev/null
+      - name: Render with optional features off
+        run: >
+          helm template game-platform ./helm/game-platform-chart -n game-platform
+          --set monitoring.enabled=false,networkPolicy.enabled=false,quota.enabled=false,ingress.enabled=false,reaper.enabled=false
+          > /dev/null
