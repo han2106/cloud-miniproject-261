@@ -231,3 +231,6 @@ tests/results/
 .venv/
 __pycache__/
 acceptance_report.txt
+# Bài nộp (slide, report) để ngoài git
+submission/
+rendered.yaml

@@ -6,6 +6,7 @@
 Endpoint:
     GET /         trang chơi game (templates/index.html)
     GET /healthz  200 (readiness/liveness probe)
+    GET /metrics  Prometheus metrics (xem metrics.py)
     WS  /ws       kết nối của người chơi
 
 Giao thức /ws (JSON, trường "type"):
@@ -29,12 +30,16 @@ import json
 import logging
 import os
 import sys
+import time
 import uuid
 from collections import deque
 from pathlib import Path
 
 import aiohttp
 from aiohttp import WSMsgType, web
+from aiohttp.abc import AbstractAccessLogger
+
+import metrics
 
 BASE_DIR = Path(__file__).resolve().parent
 PORT = int(os.getenv("PORT", "8000"))
@@ -72,6 +77,7 @@ class Client:
         self.state = "new"        # new -> queued -> matched
         self.upstream = None      # kết nối tới game Pod
         self.gone = False         # client đã đóng kết nối
+        self.queued_at = None     # lúc vào hàng chờ lần đầu (đo time-to-start)
 
     async def send(self, payload):
         """Gửi JSON (dict) hoặc chuỗi thô cho client; client đã đi rồi thì bỏ qua."""
@@ -99,6 +105,8 @@ class Lobby:
     # ------------------------------------------------------------ hàng chờ
     def enqueue(self, client, front=False):
         client.state = "queued"
+        if client.queued_at is None:
+            client.queued_at = time.monotonic()
         (self.waiting.appendleft if front else self.waiting.append)(client)
 
     def dequeue(self, client):
@@ -128,21 +136,27 @@ class Lobby:
         tag = f"[match={match_id}]"
         created = False
         requeue = []
+        outcome = "interrupted"   # bị cancel (Lobby đang tắt) nếu không gán gì khác
+        metrics.ACTIVE_MATCHES.inc()
         try:
             log.info("%s ghép %s vs %s", tag, clients[0].name, clients[1].name)
             try:
                 if DEV_GAME_URL:
                     url = DEV_GAME_URL
                 else:
+                    t0 = time.monotonic()
                     url = await asyncio.to_thread(create_match, match_id)
+                    metrics.MATCH_CREATE_SECONDS.observe(time.monotonic() - t0)
                     created = True
             except CapacityError:
                 log.warning("%s hết quota", tag)
+                outcome = "server_full"
                 await self._error_all(clients, "server_full",
                                       "Server đã đầy, vui lòng thử lại sau")
                 return
             except Exception:
                 log.exception("%s create_match lỗi", tag)
+                outcome = "failed"
                 await self._error_all(clients, "match_failed", "Không tạo được trận đấu")
                 return
             log.info("%s created -> %s", tag, url)
@@ -151,6 +165,7 @@ class Lobby:
             # chờ một trận không bao giờ đủ người, trả họ về đầu hàng chờ.
             if any(c.gone for c in clients):
                 requeue = [c for c in clients if not c.gone]
+                outcome = "cancelled"
                 log.info("%s có người thoát trước khi bắt đầu -> huỷ", tag)
                 return
 
@@ -158,13 +173,23 @@ class Lobby:
                 await self._connect_and_join(url, clients, tag)
             except Exception:
                 log.exception("%s không nối được game server", tag)
+                outcome = "failed"
                 await self._error_all(clients, "match_failed", "Không kết nối được trận đấu")
                 return
             log.info("%s started", tag)
+            now = time.monotonic()
+            for c in clients:
+                if c.queued_at is not None:
+                    metrics.TIME_TO_START_SECONDS.observe(now - c.queued_at)
 
-            await asyncio.gather(*(self._pump(c, tag) for c in clients))
-            log.info("%s finished", tag)
+            results = await asyncio.gather(*(self._pump(c, tag) for c in clients))
+            # Có ít nhất một phía nhận game_over/error từ game server -> trận kết thúc đúng
+            # luật (kể cả khi một người thoát giữa chừng và bị xử thua).
+            outcome = "finished" if any(results) else "aborted"
+            log.info("%s finished (%s)", tag, outcome)
         finally:
+            metrics.ACTIVE_MATCHES.dec()
+            metrics.MATCHES_TOTAL.labels(outcome=outcome).inc()
             if created:
                 try:
                     await asyncio.shield(asyncio.to_thread(delete_match, match_id))
@@ -231,7 +256,10 @@ class Lobby:
                 await asyncio.sleep(0.3)
 
     async def _pump(self, client, tag):
-        """Chuyển message game Pod -> client tới khi game_over, lỗi, hoặc Pod đóng kết nối."""
+        """Chuyển message game Pod -> client tới khi game_over, lỗi, hoặc Pod đóng kết nối.
+
+        Trả về True nếu đã nhận message kết thúc (game_over/error) từ game server.
+        """
         finished = False
         try:
             async for msg in client.upstream:
@@ -249,6 +277,7 @@ class Lobby:
             await client.send_error("match_aborted", "Trận đấu bị gián đoạn")
         if client.upstream is not None and not client.upstream.closed:
             await client.upstream.close()
+        return finished
 
 
 def _is_terminal(raw):
@@ -268,6 +297,23 @@ async def index(request):
 
 async def healthz(request):
     return web.Response(text="ok")
+
+
+async def metrics_handler(request):
+    body, content_type = metrics.render()
+    return web.Response(body=body, headers={"Content-Type": content_type})
+
+
+class AccessLogger(AbstractAccessLogger):
+    """Access log của aiohttp nhưng bỏ /healthz và /metrics (probe + scrape mỗi vài giây)."""
+
+    QUIET = ("/healthz", "/metrics")
+
+    def log(self, request, response, time):
+        if request.path in self.QUIET:
+            return
+        self.logger.info('%s "%s %s" %s %.3fs', request.remote, request.method,
+                         request.path_qs, response.status, time)
 
 
 async def read_join(ws):
@@ -296,6 +342,7 @@ async def ws_handler(request):
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=MAX_CLIENT_MSG)
     await ws.prepare(request)
     client = Client(ws)
+    metrics.PLAYERS_CONNECTED.inc()
     try:
         joined = await read_join(ws)
         if joined is None:
@@ -317,6 +364,7 @@ async def ws_handler(request):
                     pass
     finally:
         client.gone = True
+        metrics.PLAYERS_CONNECTED.dec()
         if lobby.dequeue(client):
             log.info("%r thoát khi đang chờ (%d người chờ)", client.name, len(lobby.waiting))
         elif client.upstream is not None and not client.upstream.closed:
@@ -342,9 +390,12 @@ async def on_cleanup(app):
 
 def create_app():
     app = web.Application()
-    app["lobby"] = Lobby()
+    lobby = Lobby()
+    app["lobby"] = lobby
+    metrics.QUEUE_LENGTH.set_function(lambda: len(lobby.waiting))
     app.router.add_get("/", index)
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/metrics", metrics_handler)
     app.router.add_get("/ws", ws_handler)
     app.router.add_static("/static", BASE_DIR / "static")
     app.on_startup.append(on_startup)
@@ -367,7 +418,8 @@ def main():
                         format="%(asctime)s %(levelname)s %(message)s")
     if DEV_GAME_URL:
         log.info("chế độ DEV: nối thẳng tới %s, không dùng Kubernetes", DEV_GAME_URL)
-    web.run_app(create_app(), host="0.0.0.0", port=PORT, print=None)
+    web.run_app(create_app(), host="0.0.0.0", port=PORT, print=None,
+                access_log_class=AccessLogger)
 
 
 if __name__ == "__main__":
